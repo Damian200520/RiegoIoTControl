@@ -1,6 +1,7 @@
 package com.example.controladoriotderiegoadistancia
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -10,48 +11,83 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-class IrrigationViewModel(
-    private val repository: IrrigationRepository = IrrigationRepository()
-) : ViewModel() {
+class IrrigationViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = IrrigationRepository()
+    private val preferences = IrrigationPreferences(application.applicationContext)
 
     private val _uiState = MutableStateFlow(IrrigationUiState())
     val uiState: StateFlow<IrrigationUiState> = _uiState.asStateFlow()
 
     private var currentJob: Job? = null
+    private var lastCommand: IrrigationCommand? = null
+
+    init {
+        viewModelScope.launch {
+            preferences.loadState()?.let { persistedState ->
+                _uiState.value = persistedState
+            }
+        }
+    }
 
     fun updateDuration(durationMinutes: Int) {
         if (_uiState.value.isBusy) return
-        _uiState.update { it.copy(selectedDurationMinutes = durationMinutes) }
+        updateState { it.copy(selectedDurationMinutes = durationMinutes) }
     }
 
     fun activateIrrigation() {
-        val duration = _uiState.value.selectedDurationMinutes
+        val currentState = _uiState.value
+        if (currentState.remoteState == RemoteIrrigationState.ACTIVE) {
+            showCommandBlockedMessage("El riego ya se encuentra activo. No es necesario reenviar el comando.")
+            return
+        }
+
+        val duration = currentState.selectedDurationMinutes
         sendCommand(IrrigationCommand(IrrigationCommandType.ACTIVATE, duration))
     }
 
     fun stopIrrigation() {
+        val currentState = _uiState.value
+        if (currentState.remoteState == RemoteIrrigationState.OFF) {
+            showCommandBlockedMessage("El sistema ya esta apagado. No hay riego activo para detener.")
+            return
+        }
+
         sendCommand(IrrigationCommand(IrrigationCommandType.STOP))
+    }
+
+    fun retryLastCommand() {
+        val command = lastCommand ?: return
+        if (_uiState.value.isBusy) return
+        sendCommand(command)
+    }
+
+    private fun showCommandBlockedMessage(message: String) {
+        updateState { it.copy(message = message) }
     }
 
     private fun sendCommand(command: IrrigationCommand) {
         if (currentJob?.isActive == true) return
 
+        lastCommand = command
         currentJob = viewModelScope.launch {
-            _uiState.update {
+            updateState {
                 it.copy(
                     status = IrrigationStatus.SENDING_PULSE,
                     isBusy = true,
-                    message = buildPulseMessage(command)
+                    message = buildPulseMessage(command),
+                    canRetryLastCommand = false
                 )
             }
 
             // Keep the sending state visible in the demo.
             delay(350)
 
-            _uiState.update {
+            updateState {
                 it.copy(
                     status = IrrigationStatus.WAITING_CONFIRMATION,
-                    message = "Esperando confirmacion del servidor IoT simulado."
+                    message = "Esperando confirmacion del servidor IoT simulado.",
+                    canRetryLastCommand = false
                 )
             }
 
@@ -63,44 +99,47 @@ class IrrigationViewModel(
     private fun applyServerResult(command: IrrigationCommand, result: IrrigationServerResult) {
         when (result) {
             is IrrigationServerResult.Success -> {
-                _uiState.update {
+                updateState {
                     it.copy(
                         status = if (result.remoteState == RemoteIrrigationState.ACTIVE) {
                             IrrigationStatus.IRRIGATION_ACTIVE
                         } else {
                             IrrigationStatus.IRRIGATION_STOPPED
                         },
+                        remoteState = result.remoteState,
                         isBusy = false,
                         message = result.message,
                         lastLatencyMs = result.latencyMs,
-                        remoteStateLabel = result.remoteState.label,
-                        commandLogs = appendLog(it.commandLogs, command, "Exito", result.message, result.latencyMs)
+                        commandLogs = appendLog(it.commandLogs, command, "Exito", result.message, result.latencyMs),
+                        canRetryLastCommand = false
                     )
                 }
             }
 
             is IrrigationServerResult.Error -> {
-                _uiState.update {
+                updateState {
                     it.copy(
                         status = IrrigationStatus.SERVER_ERROR,
+                        remoteState = result.remoteState,
                         isBusy = false,
                         message = result.message,
                         lastLatencyMs = result.latencyMs,
-                        remoteStateLabel = result.remoteState.label,
-                        commandLogs = appendLog(it.commandLogs, command, "Error", result.message, result.latencyMs)
+                        commandLogs = appendLog(it.commandLogs, command, "Error", result.message, result.latencyMs),
+                        canRetryLastCommand = true
                     )
                 }
             }
 
             is IrrigationServerResult.Timeout -> {
-                _uiState.update {
+                updateState {
                     it.copy(
                         status = IrrigationStatus.TIMEOUT,
+                        remoteState = result.remoteState,
                         isBusy = false,
                         message = result.message,
                         lastLatencyMs = result.latencyMs,
-                        remoteStateLabel = result.remoteState.label,
-                        commandLogs = appendLog(it.commandLogs, command, "Timeout", result.message, result.latencyMs)
+                        commandLogs = appendLog(it.commandLogs, command, "Timeout", result.message, result.latencyMs),
+                        canRetryLastCommand = true
                     )
                 }
             }
@@ -125,7 +164,19 @@ class IrrigationViewModel(
         }
 
         val detail = "$outcome | $message | Latencia: ${latencyMs} ms"
-        return listOf(CommandLogEntry(title = title, detail = detail)) + currentLogs.take(9)
+        return listOf(CommandLogEntry(title = title, detail = detail)) + currentLogs.take(19)
+    }
+
+    private fun updateState(transform: (IrrigationUiState) -> IrrigationUiState) {
+        _uiState.update(transform)
+        persistCurrentState()
+    }
+
+    private fun persistCurrentState() {
+        val currentState = _uiState.value.copy(canRetryLastCommand = false)
+        viewModelScope.launch {
+            preferences.saveState(currentState)
+        }
     }
 
     override fun onCleared() {

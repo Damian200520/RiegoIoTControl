@@ -10,6 +10,19 @@ data class IrrigationCommand(
     val durationMinutes: Int? = null
 )
 
+data class IrrigationApiRequest(
+    val command: String,
+    val durationMinutes: Int?,
+    val token: String
+)
+
+data class IrrigationApiResponse(
+    val success: Boolean,
+    val message: String,
+    val remoteState: RemoteIrrigationState,
+    val latencyMs: Long
+)
+
 enum class RemoteIrrigationState(val label: String) {
     OFF("Apagado"),
     ACTIVE("Riego activo")
