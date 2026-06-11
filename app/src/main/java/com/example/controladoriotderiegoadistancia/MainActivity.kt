@@ -5,6 +5,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,9 +32,12 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueryStats
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.SignalWifiOff
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SyncProblem
 import androidx.compose.material.icons.filled.TimerOff
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -73,22 +78,67 @@ import com.example.controladoriotderiegoadistancia.ui.theme.StatusError
 import com.example.controladoriotderiegoadistancia.ui.theme.StatusStopped
 import com.example.controladoriotderiegoadistancia.ui.theme.StatusWarning
 
+/**
+ * Navigation sections for the bottom navigation bar.
+ * Each section maps to a distinct screen in the single-Activity architecture.
+ */
 private enum class AppSection(val label: String, val icon: ImageVector) {
     CONTROL("Control", Icons.Filled.Home),
     ACTIVITY("Actividad", Icons.Filled.QueryStats),
     ABOUT("Acerca de", Icons.Filled.Info)
 }
 
+/**
+ * Main entry point of the application.
+ *
+ * This Activity follows the single-Activity architecture pattern recommended by Google.
+ * All screen navigation is handled via Compose state (selectedSection), not by launching
+ * new Activities. This is more memory-efficient because:
+ * - Only one Activity object exists on the back stack
+ * - No IPC (Inter-Process Communication) overhead for Activity transitions
+ * - The OS can reclaim memory from a single process instead of multiple Activity tasks
+ *
+ * Lifecycle management:
+ * The Activity registers the ViewModel's lifecycle observer in onCreate() to track
+ * foreground/background transitions. This enables the ViewModel to proactively:
+ * - Cancel in-flight network requests when going to background (saves CPU and radio power)
+ * - Unregister system callbacks (ConnectivityManager) to release binder references
+ * - Persist state to DataStore before potential OOM Killer termination
+ * - Re-register callbacks when returning to foreground
+ *
+ * Hardware integration registration:
+ * - ConnectivityObserver: Started in onStart(), stopped by the ViewModel when lifecycle changes
+ * - HapticFeedbackHelper: Initialized once, uses Application context (no leak risk)
+ * - AppLifecycleObserver: Registered on this Activity's lifecycle for precise tracking
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 class MainActivity : ComponentActivity() {
 
+    // ViewModel is scoped to this Activity's lifecycle via the viewModels() delegate.
+    // It survives configuration changes (rotation, language change) without re-creation.
     private val viewModel: IrrigationViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Register the lifecycle observer to track foreground/background transitions.
+        // The observer's callbacks (onStart, onStop) will update a StateFlow in the ViewModel,
+        // which triggers resource management logic (cancel jobs, unregister callbacks, persist state).
+        lifecycle.addObserver(viewModel.lifecycleObserver)
+
+        // Start monitoring network connectivity via the OS ConnectivityManager.
+        // This registers a NetworkCallback that receives events on a system binder thread.
+        viewModel.connectivityObserver.start()
+
+        // Enable edge-to-edge rendering for modern Android UI (draws behind system bars).
         enableEdgeToEdge()
+
         setContent {
             ControladorIoTDeRiegoADistanciaTheme {
+                // collectAsStateWithLifecycle() is lifecycle-aware: it automatically stops
+                // collecting when the Activity is in STOPPED state, preventing unnecessary
+                // recompositions when the UI is not visible. This reduces CPU usage in
+                // background, contributing to thermal throttling mitigation.
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 var selectedSection by rememberSaveable { mutableStateOf(AppSection.CONTROL) }
 
@@ -142,6 +192,15 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: App Content Router
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Routes to the appropriate screen based on the selected navigation section.
+ * Uses a `when` expression for exhaustive matching — the Kotlin compiler
+ * enforces that all enum values are handled, preventing runtime crashes.
+ */
 @Composable
 private fun IrrigationAppContent(
     uiState: IrrigationUiState,
@@ -167,6 +226,14 @@ private fun IrrigationAppContent(
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Control Screen
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Primary control screen showing system status, action buttons, and technical metrics.
+ * Includes a network connectivity banner and lifecycle state indicator.
+ */
 @Composable
 private fun ControlScreen(
     uiState: IrrigationUiState,
@@ -186,6 +253,13 @@ private fun ControlScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Network connectivity banner — visible when there is no active internet connection.
+        // This gives the user immediate visual feedback about why actions are disabled,
+        // correlating the OS network state with the app's operational capability.
+        if (!uiState.networkAvailable) {
+            NetworkBanner()
+        }
+
         HeroCard(uiState = uiState)
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -227,6 +301,13 @@ private fun ControlScreen(
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Activity Screen
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Activity screen showing command history, performance metrics, and traceability data.
+ */
 @Composable
 private fun ActivityScreen(uiState: IrrigationUiState, modifier: Modifier = Modifier) {
     val stats = rememberStats(uiState.commandLogs)
@@ -282,6 +363,13 @@ private fun ActivityScreen(uiState: IrrigationUiState, modifier: Modifier = Modi
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: About Screen
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * About screen detailing the system architecture, security model, and hardware integration.
+ */
 @Composable
 private fun AboutScreen(modifier: Modifier = Modifier) {
     Column(
@@ -308,17 +396,83 @@ private fun AboutScreen(modifier: Modifier = Modifier) {
             body = "La app representa el cliente movil. En una version real, los comandos viajarian por API REST/HTTPS hacia un backend cloud que controlaria un dispositivo IoT fisico y una electrovalvula."
         )
         InfoCard(
+            icon = Icons.Filled.Vibration,
+            title = "Sensores de hardware",
+            body = "La app integra el motor de vibracion (Vibrator HAL) para feedback hàptico, el ConnectivityManager para monitoreo de red en tiempo real, y el LifecycleObserver del OS para gestión proactiva de recursos en foreground/background."
+        )
+        InfoCard(
             icon = Icons.Filled.TimerOff,
             title = "Rendimiento movil",
-            body = "El prototipo es ligero para celulares Android de gama media: usa corrutinas para no bloquear el Main Thread, mantiene poca RAM ocupada y evita procesos intensivos que puedan provocar OOM Killer o Thermal Throttling."
+            body = "El prototipo es ligero para celulares Android de gama media: usa corrutinas para no bloquear el Main Thread, mantiene poca RAM ocupada (logs limitados a 20 entradas), cancela jobs en background para evitar el OOM Killer, y libera callbacks de sistema al salir a segundo plano para mitigar el Thermal Throttling."
+        )
+        InfoCard(
+            icon = Icons.Filled.Wifi,
+            title = "Conectividad inteligente",
+            body = "La app monitorea el estado de red mediante ConnectivityManager. Cuando no hay conexion a internet, los botones de accion se deshabilitan automaticamente, evitando operaciones I/O inutiles que desperdiciarìan energia del radio celular y contribuirìan al calentamiento del SoC."
         )
         InfoCard(
             icon = Icons.Filled.Info,
             title = "Seguridad y alcance",
-            body = "Se simula un token en la capa de datos. En produccion se requeririan HTTPS, autenticacion, autorizacion, validacion de comandos y confirmacion real desde backend. La app no necesita permisos invasivos y aprovecha el sandboxing de Android."
+            body = "Se simula un token en la capa de datos. En produccion se requeririan HTTPS con TLS 1.3, autenticacion OAuth 2.0, tokens almacenados en Android Keystore (respaldado por TEE del SoC), validacion de comandos y confirmacion real desde backend. La app no necesita permisos invasivos y aprovecha el sandboxing de Android."
         )
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Network Connectivity Banner
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Banner displayed when the device has no active internet connection.
+ *
+ * This component directly reflects the state reported by the OS ConnectivityManager
+ * via the [ConnectivityObserver]. It provides:
+ * 1. Visual feedback: Red-tinted card with wifi-off icon
+ * 2. Functional impact: The user understands why action buttons are disabled
+ * 3. Hardware transparency: Shows the OS-level network state, not just app-level assumptions
+ */
+@Composable
+private fun NetworkBanner() {
+    // Animated color transition for a smooth appearance when connectivity changes.
+    val bannerColor by animateColorAsState(
+        targetValue = StatusError.copy(alpha = 0.12f),
+        animationSpec = tween(durationMillis = 400),
+        label = "networkBannerColor"
+    )
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = bannerColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                Icons.Filled.SignalWifiOff,
+                contentDescription = "Sin conexion a internet",
+                tint = StatusError
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "Sin conexion a internet",
+                    fontWeight = FontWeight.Bold,
+                    color = StatusError
+                )
+                Text(
+                    "Los comandos estan deshabilitados hasta que se restablezca la red.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Hero Card
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun HeroCard(uiState: IrrigationUiState) {
@@ -349,10 +503,20 @@ private fun HeroCard(uiState: IrrigationUiState) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 StatusPill(text = uiState.remoteStateLabel, color = MaterialTheme.colorScheme.onPrimary, filled = false)
                 StatusPill(text = "${uiState.selectedDurationMinutes} min", color = MaterialTheme.colorScheme.onPrimary, filled = false)
+                // Network status pill — shows real-time connectivity from ConnectivityManager.
+                StatusPill(
+                    text = uiState.networkStatusLabel,
+                    color = if (uiState.networkAvailable) MaterialTheme.colorScheme.onPrimary else StatusWarning,
+                    filled = false
+                )
             }
         }
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Status Overview Card
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun StatusOverviewCard(uiState: IrrigationUiState) {
@@ -365,10 +529,19 @@ private fun StatusOverviewCard(uiState: IrrigationUiState) {
             StatusBadge(status = uiState.status)
             MetricRow(label = "Servidor simulado", value = "Operativo")
             MetricRow(label = "Estado remoto", value = uiState.remoteStateLabel)
+            MetricRow(label = "Conectividad", value = uiState.networkStatusLabel)
+            MetricRow(
+                label = "Ciclo de vida",
+                value = if (uiState.lifecycleState == AppLifecycleState.FOREGROUND) "Foreground (activo)" else "Background (suspendido)"
+            )
             MetricRow(label = "Ultima respuesta", value = uiState.message)
         }
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Action Card
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun ActionCard(
@@ -419,17 +592,22 @@ private fun ActionCard(
                 }
             }
 
+            // Dynamic help text that adapts based on both command state and network availability.
             Text(
-                text = if (uiState.canActivate || uiState.canStop) {
-                    "Acciones disponibles segun el estado remoto confirmado."
-                } else {
-                    "Las acciones se habilitaran cuando el sistema cambie de estado o finalice la espera."
+                text = when {
+                    !uiState.networkAvailable -> "Acciones deshabilitadas: sin conexion a internet. El radio celular/Wi-Fi no detecta red activa."
+                    uiState.canActivate || uiState.canStop -> "Acciones disponibles segun el estado remoto confirmado."
+                    else -> "Las acciones se habilitaran cuando el sistema cambie de estado o finalice la espera."
                 },
-                color = MaterialTheme.colorScheme.primary
+                color = if (!uiState.networkAvailable) StatusWarning else MaterialTheme.colorScheme.primary
             )
         }
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Waiting Card
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun WaitingCard() {
@@ -447,6 +625,10 @@ private fun WaitingCard() {
         }
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Retry Card
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun RetryCard(uiState: IrrigationUiState, onRetryClick: () -> Unit) {
@@ -468,6 +650,10 @@ private fun RetryCard(uiState: IrrigationUiState, onRetryClick: () -> Unit) {
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Technical Summary Card
+// ─────────────────────────────────────────────────────────────────────────────
+
 @Composable
 private fun TechnicalSummaryCard(uiState: IrrigationUiState) {
     ElevatedCardContainer {
@@ -478,12 +664,21 @@ private fun TechnicalSummaryCard(uiState: IrrigationUiState) {
             }
             MetricRow(label = "Latencia simulada", value = uiState.lastLatencyText)
             MetricRow(label = "Estado remoto", value = uiState.remoteStateLabel)
+            MetricRow(label = "Conectividad de red", value = uiState.networkStatusLabel)
+            MetricRow(
+                label = "Estado del proceso",
+                value = if (uiState.lifecycleState == AppLifecycleState.FOREGROUND) "Foreground" else "Background"
+            )
             MetricRow(label = "Ultimo mensaje", value = uiState.message)
             HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
             Text(uiState.statusSupportText, color = statusColor(uiState.status))
         }
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Command History Card
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun CommandHistoryCard(logs: List<CommandLogEntry>) {
@@ -525,6 +720,10 @@ private fun CommandHistoryCard(logs: List<CommandLogEntry>) {
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Empty State Card
+// ─────────────────────────────────────────────────────────────────────────────
+
 @Composable
 private fun EmptyStateCard() {
     Surface(
@@ -546,6 +745,10 @@ private fun EmptyStateCard() {
         }
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Reusable UI Components
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun SectionHeader(title: String, subtitle: String) {
@@ -685,6 +888,14 @@ private fun MetricRow(label: String, value: String) {
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Statistics Computation
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Data class holding computed statistics derived from the command log entries.
+ * Computed once per recomposition using [rememberStats] to avoid redundant calculations.
+ */
 private data class IrrigationStats(
     val totalCommands: Int,
     val successCount: Int,
@@ -701,6 +912,11 @@ private data class IrrigationStats(
         get() = "${(failureRatio * 100).toInt()}%"
 }
 
+/**
+ * Computes aggregate statistics from the command log entries.
+ * This is a pure function with no side effects, making it safe to call
+ * during Compose recomposition without triggering additional state changes.
+ */
 @Composable
 private fun rememberStats(logs: List<CommandLogEntry>): IrrigationStats {
     val total = logs.size
@@ -722,6 +938,14 @@ private fun rememberStats(logs: List<CommandLogEntry>): IrrigationStats {
     )
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Utility Functions
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Extracts the latency value (in milliseconds) from a log detail string.
+ * Returns null if the latency marker is not found (graceful degradation).
+ */
 private fun extractLatency(detail: String): Long? {
     val marker = "Latencia: "
     val start = detail.indexOf(marker)
@@ -730,12 +954,19 @@ private fun extractLatency(detail: String): Long? {
     return value.toLongOrNull()
 }
 
+/**
+ * Determines the accent color for a command log entry based on its outcome.
+ */
 private fun logAccent(entry: CommandLogEntry): Color = when {
     entry.detail.startsWith("Exito") -> StatusActive
     entry.detail.startsWith("Timeout") -> StatusWarning
     else -> StatusError
 }
 
+/**
+ * Maps an [IrrigationStatus] to its corresponding display color.
+ * Uses the Material Design color scheme for contextual consistency.
+ */
 @Composable
 private fun statusColor(status: IrrigationStatus): Color = when (status) {
     IrrigationStatus.OFF -> MaterialTheme.colorScheme.onSurface
@@ -746,6 +977,10 @@ private fun statusColor(status: IrrigationStatus): Color = when (status) {
     IrrigationStatus.SERVER_ERROR -> StatusError
     IrrigationStatus.TIMEOUT -> StatusWarning
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Section: Preview
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Preview(showBackground = true)
 @Composable

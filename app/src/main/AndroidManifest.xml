@@ -2,6 +2,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Hardware permission: Grants access to the vibration motor (LRA/ERM) via the Vibrator HAL.
+         This is a normal permission (auto-granted at install, no runtime prompt required). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- OS-level permission: Allows the app to query ConnectivityManager for real-time
+         network state changes (Wi-Fi/cellular). Normal permission, auto-granted. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- Explicit declaration of internet access for IoT server communication.
+         Normal permission, auto-granted at install time. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
