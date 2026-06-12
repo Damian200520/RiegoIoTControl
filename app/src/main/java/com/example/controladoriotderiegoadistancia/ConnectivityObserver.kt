@@ -46,9 +46,12 @@ class ConnectivityObserver(context: Context) {
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
+    private val callbackLock = Any()
+    private var isRegistered = false
+
     // Thread-safe mutable state holder. MutableStateFlow is backed by an atomic compare-and-set
     // operation, making it safe to update from the binder thread without locks.
-    private val _networkStatus = MutableStateFlow(NetworkStatus.AVAILABLE)
+    private val _networkStatus = MutableStateFlow(currentNetworkStatus())
 
     /** Publicly exposed read-only flow for collectors (ViewModel/UI layer). */
     val networkStatus: StateFlow<NetworkStatus> = _networkStatus.asStateFlow()
@@ -86,15 +89,21 @@ class ConnectivityObserver(context: Context) {
      * about networks that can reach the public internet (required for IoT server communication).
      */
     fun start() {
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-        try {
-            connectivityManager.registerNetworkCallback(request, networkCallback)
-        } catch (_: Exception) {
-            // Gracefully handle SecurityException if ACCESS_NETWORK_STATE is missing,
-            // or IllegalArgumentException if callback is already registered.
-            _networkStatus.value = NetworkStatus.UNAVAILABLE
+        synchronized(callbackLock) {
+            _networkStatus.value = currentNetworkStatus()
+            if (isRegistered) return
+
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+
+            try {
+                connectivityManager.registerNetworkCallback(request, networkCallback)
+                isRegistered = true
+            } catch (_: SecurityException) {
+                // Gracefully handle missing ACCESS_NETWORK_STATE permission.
+                _networkStatus.value = NetworkStatus.UNAVAILABLE
+            }
         }
     }
 
@@ -108,10 +117,27 @@ class ConnectivityObserver(context: Context) {
      * increasing the likelihood of the OOM Killer targeting our process.
      */
     fun stop() {
-        try {
-            connectivityManager.unregisterNetworkCallback(networkCallback)
-        } catch (_: Exception) {
-            // Safely ignore if callback was never registered or already unregistered.
+        synchronized(callbackLock) {
+            if (!isRegistered) return
+
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback)
+            } catch (_: IllegalArgumentException) {
+                // Safely ignore if Android already unregistered the callback.
+            } finally {
+                isRegistered = false
+                _networkStatus.value = currentNetworkStatus()
+            }
+        }
+    }
+
+    private fun currentNetworkStatus(): NetworkStatus {
+        val activeNetwork = connectivityManager.activeNetwork ?: return NetworkStatus.UNAVAILABLE
+        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return NetworkStatus.UNAVAILABLE
+        return if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            NetworkStatus.AVAILABLE
+        } else {
+            NetworkStatus.UNAVAILABLE
         }
     }
 }

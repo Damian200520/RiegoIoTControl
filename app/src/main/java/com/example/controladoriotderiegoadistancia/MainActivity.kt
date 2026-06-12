@@ -126,10 +126,6 @@ class MainActivity : ComponentActivity() {
         // which triggers resource management logic (cancel jobs, unregister callbacks, persist state).
         lifecycle.addObserver(viewModel.lifecycleObserver)
 
-        // Start monitoring network connectivity via the OS ConnectivityManager.
-        // This registers a NetworkCallback that receives events on a system binder thread.
-        viewModel.connectivityObserver.start()
-
         // Enable edge-to-edge rendering for modern Android UI (draws behind system bars).
         enableEdgeToEdge()
 
@@ -398,7 +394,7 @@ private fun AboutScreen(modifier: Modifier = Modifier) {
         InfoCard(
             icon = Icons.Filled.Vibration,
             title = "Sensores de hardware",
-            body = "La app integra el motor de vibracion (Vibrator HAL) para feedback hàptico, el ConnectivityManager para monitoreo de red en tiempo real, y el LifecycleObserver del OS para gestión proactiva de recursos en foreground/background."
+            body = "La app integra el motor de vibracion (Vibrator HAL) para feedback haptico, el ConnectivityManager para monitoreo de red en tiempo real, y el LifecycleObserver del OS para gestion proactiva de recursos en foreground/background."
         )
         InfoCard(
             icon = Icons.Filled.TimerOff,
@@ -408,7 +404,7 @@ private fun AboutScreen(modifier: Modifier = Modifier) {
         InfoCard(
             icon = Icons.Filled.Wifi,
             title = "Conectividad inteligente",
-            body = "La app monitorea el estado de red mediante ConnectivityManager. Cuando no hay conexion a internet, los botones de accion se deshabilitan automaticamente, evitando operaciones I/O inutiles que desperdiciarìan energia del radio celular y contribuirìan al calentamiento del SoC."
+            body = "La app monitorea el estado de red mediante ConnectivityManager. Cuando no hay conexion a internet, los botones de accion se deshabilitan automaticamente, evitando operaciones I/O inutiles que desperdiciarian energia del radio celular y contribuirian al calentamiento del SoC."
         )
         InfoCard(
             icon = Icons.Filled.Info,
